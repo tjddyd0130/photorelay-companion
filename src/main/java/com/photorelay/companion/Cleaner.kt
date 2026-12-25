@@ -180,13 +180,23 @@ class Cleaner(
             prefs.knownHosts = (listOf(host) + (prefs.knownHosts - host)).take(MAX_KNOWN_HOSTS).toSet()
             return RelayClient(host, port, prefs.token, prefs.secret)
         }
-        if (alive(prefs.host, prefs.port)) return use(prefs.host, prefs.port)
+        // S7이 있을 법한 저장된 주소는 넉넉히 두 번 두드린다: 첫 시도가 절전 중인 S7을 깨우고, 그동안 이 폰의 Wi-Fi도 깨어난다
+        var lastError = ""
+        repeat(2) { attempt ->
+            if (attempt > 0) { progress("S7 응답을 기다리는 중…"); Thread.sleep(2_000) }
+            val r = runCatching { RelayClient(prefs.host, prefs.port).infoPatient() }
+            if (r.getOrNull()?.optString("app") == "PhotoRelay") return use(prefs.host, prefs.port)
+            lastError = r.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "다른 기기가 응답"
+        }
         progress("S7 찾는 중…")
         prefs.knownHosts.filter { it != prefs.host }.firstOrNull { alive(it, prefs.port) }?.let { return use(it, prefs.port) }
-        Discovery.find(ctx).firstOrNull { alive(it.host, it.port) }?.let { return use(it.host, it.port) }
-        progress("S7 찾는 중… (집 Wi-Fi 전체 확인)")
-        Discovery.scanSubnet(ctx, prefs.port).firstOrNull()?.let { return use(it.host, it.port) }
-        throw java.io.IOException("같은 Wi-Fi에서 S7을 찾지 못함 (저장된 주소 ${prefs.host})")
+        // 주변 찾기는 Wi-Fi에서만 의미가 있다 (모바일 데이터에서 통신사 대역을 뒤지지 않게)
+        if (Net.wifiAddress(ctx) != null) {
+            Discovery.find(ctx).firstOrNull { alive(it.host, it.port) }?.let { return use(it.host, it.port) }
+            progress("S7 찾는 중… (Wi-Fi 전체 확인)")
+            Discovery.scanSubnet(ctx, prefs.port).firstOrNull()?.let { return use(it.host, it.port) }
+        }
+        throw S7NotFound(Net.place(ctx, prefs.knownHosts + prefs.host), "저장된 주소 ${prefs.host}, $lastError")
     }
 
     /** 사용자가 고른 앨범(폴더)의 사진·영상 */

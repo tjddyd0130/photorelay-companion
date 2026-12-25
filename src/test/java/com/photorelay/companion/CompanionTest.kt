@@ -71,6 +71,29 @@ class CompanionTest {
     }
 
     @Test
+    fun placeIsJudgedByS7Subnet() {
+        val s7 = setOf("10.0.1.91", "10.0.2.25")
+        assertEquals(Net.Place.HOME_WIFI, Net.placeOf("10.0.1.40", true, s7))
+        assertEquals(Net.Place.HOME_WIFI, Net.placeOf("10.0.2.7", true, s7))
+        assertEquals(Net.Place.OTHER_WIFI, Net.placeOf("10.0.11.40", true, s7))
+        assertEquals(Net.Place.MOBILE, Net.placeOf(null, true, s7))
+        assertEquals(Net.Place.OFFLINE, Net.placeOf(null, false, s7))
+        assertFalse(Net.sameSubnet("s7.local", "s7.lan"))
+    }
+
+    @Test
+    fun skipReasonTellsHomeFromAway() {
+        fun kind(e: Throwable) = CleanWorker.friendlyError(e)
+        assertEquals("noreply", kind(S7NotFound(Net.Place.HOME_WIFI, "")).first)
+        assertTrue(kind(S7NotFound(Net.Place.HOME_WIFI, "")).second.contains("S7이 응답하지"))
+        assertEquals("away", kind(S7NotFound(Net.Place.OTHER_WIFI, "")).first)
+        assertEquals("away", kind(S7NotFound(Net.Place.MOBILE, "")).first)
+        assertEquals("noreply", kind(java.net.SocketTimeoutException("x")).first)
+        // 서명 오류도 IOException이지만 따로 다룬다
+        assertEquals("badsig", kind(RelayClient.BadSignature()).first)
+    }
+
+    @Test
     fun signatureMatchesKnownVector() {
         // RFC 4231 test case 2: key "Jefe", data "what do ya want for nothing?"
         assertEquals("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", Sig.hmacHex("Jefe", "what do ya want for nothing?"))

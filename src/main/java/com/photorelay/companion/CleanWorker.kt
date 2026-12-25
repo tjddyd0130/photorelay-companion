@@ -8,6 +8,7 @@ import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ForegroundInfo
 import androidx.work.OutOfQuotaPolicy
@@ -38,7 +39,7 @@ object CleanState {
 }
 
 /**
- * 1시간마다 (충전 중 + Wi-Fi). 집 Wi-Fi가 아니면 S7에 연결이 안 되므로 조용히 다음 회차로 넘긴다.
+ * 1시간마다 (충전 중 + Wi-Fi, 설정에 따라 모바일 데이터도). S7에 닿지 않는 곳이면 S7에 연결이 안 되므로 조용히 다음 회차로 넘긴다.
  * 화면이 꺼져도 끝까지 돌도록 실행 중에는 foreground 알림으로 올리고 Wi-Fi 절전을 막는다.
  */
 class CleanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
@@ -53,6 +54,7 @@ class CleanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PhotoRelayCompanion:clean").apply { setReferenceCounted(false); acquire() }
         CleanState.set(CleanStatus(true, "정리 시작"))
         var text = "정리 중단됨"
+        var again = false
         try {
             val r = Cleaner(applicationContext, { CleanState.set(CleanStatus(true, it)) }, { isStopped }).run()
             text = r.text()
@@ -61,6 +63,8 @@ class CleanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             val why = "${e.javaClass.simpleName}: ${e.message ?: ""}".take(200)
             val (kind, friendly) = friendlyError(e)
             text = friendly
+            // 집인데 S7이 답을 못 한 것뿐이면 한 시간을 기다리지 않고 조금 뒤 다시 해 본다
+            again = kind == "noreply" && runAttemptCount < MAX_QUICK_RETRIES
             val prefs = CompanionPrefs(applicationContext)
             prefs.lastResult = text
             prefs.lastKind = kind
@@ -74,10 +78,11 @@ class CleanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             CleanState.finish(text)
             runCatching { wifiLock.release() }
         }
-        Result.success()
+        if (again) Result.retry() else Result.success()
     }
 
     companion object {
+        private const val MAX_QUICK_RETRIES = 2
         private const val TAG = "PhotoRelayCompanion"
 
         /** (종류, 화면 문구). 종류는 화면이 색과 버튼을 고르는 데 쓴다 */
@@ -85,7 +90,13 @@ class CleanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             e is RelayClient.BadSignature -> "badsig" to "S7이 아닌 기기가 응답해 정리를 멈췄습니다. 안전을 위해 S7과 다시 연결해 주세요"
             e is RelayClient.RelayException && (e.code == 401 || e.code == 403) -> "auth" to "S7과의 연결이 끊겼습니다. 다시 연결해 주세요"
             e is RelayClient.RelayException && e.code == 503 -> "error" to "S7이 구글포토를 확인할 수 없는 상태라 이번엔 건너뛰었습니다"
-            e is java.io.IOException -> "away" to "집 Wi-Fi가 아니거나 S7이 응답하지 않아 이번엔 건너뛰었습니다"
+            e is S7NotFound -> when (e.place) {
+                Net.Place.HOME_WIFI -> "noreply" to "집 Wi-Fi에 있지만 S7이 응답하지 않았습니다. 잠시 뒤 자동으로 다시 시도합니다"
+                Net.Place.OTHER_WIFI -> "away" to "다른 Wi-Fi에 있어 S7에 연결하지 못했습니다. 집에 오면 자동으로 정리합니다"
+                Net.Place.MOBILE -> "away" to "모바일 데이터라 S7에 연결하지 못했습니다. 집에 오면 자동으로 정리합니다"
+                Net.Place.OFFLINE -> "away" to "인터넷에 연결되어 있지 않아 건너뛰었습니다"
+            }
+            e is java.io.IOException -> "noreply" to "S7과 통신하는 중에 연결이 끊겼습니다. 잠시 뒤 자동으로 다시 시도합니다"
             e.message?.contains("위치") == true -> "perm" to "사진 위치 권한이 없어 확인하지 못했습니다"
             e.message?.contains("연결되지 않음") == true -> "auth" to "S7과 연결되어 있지 않습니다"
             else -> "error" to "정리하지 못했습니다. 다음에 다시 시도합니다"
@@ -117,8 +128,10 @@ object CleanScheduler {
             wm.cancelUniqueWork(WORK)
             return
         }
+        val net = if (CompanionPrefs(ctx).useMobile) NetworkType.CONNECTED else NetworkType.UNMETERED
         val req = PeriodicWorkRequestBuilder<CleanWorker>(1, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).setRequiresCharging(true).build())
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(net).setRequiresCharging(true).build())
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 3, TimeUnit.MINUTES)
             .build()
         wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
     }

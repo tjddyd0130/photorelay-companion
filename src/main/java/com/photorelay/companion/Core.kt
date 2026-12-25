@@ -2,6 +2,7 @@ package com.photorelay.companion
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -52,6 +53,9 @@ class CompanionPrefs(context: Context) {
     var realDelete: Boolean get() = p.getBoolean("realDelete", false); set(v) = p.edit().putBoolean("realDelete", v).apply()
     var autoEnabled: Boolean get() = p.getBoolean("autoEnabled", true); set(v) = p.edit().putBoolean("autoEnabled", v).apply()
 
+    /** 모바일 데이터에서도 자동 정리 (집 밖에서 S7에 닿으려면 Tailscale 같은 VPN이 켜져 있어야 한다) */
+    var useMobile: Boolean get() = p.getBoolean("useMobile", false); set(v) = p.edit().putBoolean("useMobile", v).apply()
+
     /** 정리할 앨범 (MediaStore RELATIVE_PATH, 예: "DCIM/Camera/"). 비어 있으면 아무것도 지우지 않는다. */
     var albums: Set<String> get() = p.getStringSet("albums", emptySet())!!.toSet(); set(v) = p.edit().putStringSet("albums", v).apply()
     /** OneDrive를 거쳐 S7이 직접 받은 사진만 지운다 (다른 경로로 구글포토에 있는 사진은 건드리지 않음) */
@@ -66,7 +70,7 @@ class CompanionPrefs(context: Context) {
     var s7Down: Boolean get() = p.getBoolean("s7Down", false); set(v) = p.edit().putBoolean("s7Down", v).apply()
     var s7AlertedAt: Long get() = p.getLong("s7AlertedAt", 0); set(v) = p.edit().putLong("s7AlertedAt", v).apply()
 
-    /** 마지막 실행의 종류: ok, away(집 Wi-Fi 아님), auth(연결 끊김), badsig, perm, error */
+    /** 마지막 실행의 종류: ok, away(집 밖), noreply(집 Wi-Fi인데 S7 무응답), auth(연결 끊김), badsig, perm, error */
     var lastKind: String get() = p.getString("lastKind", "")!!; set(v) = p.edit().putString("lastKind", v).apply()
     /** 마지막으로 성공한 결과 (집 밖에서 건너뛴 실행이 덮어쓰지 않게 따로 둔다) */
     var lastGood: String get() = p.getString("lastGood", "")!!; set(v) = p.edit().putString("lastGood", v).apply()
@@ -103,6 +107,40 @@ object Sig {
     }
 }
 
+/** 지금 이 폰이 어디에 연결돼 있는지. SSID를 읽으려면 위치 권한이 필요하므로, S7 주소와 같은 대역인지로 집 Wi-Fi를 판단한다 */
+object Net {
+    enum class Place { HOME_WIFI, OTHER_WIFI, MOBILE, OFFLINE }
+
+    /** Wi-Fi 자체의 주소 (VPN이 켜져 있으면 activeNetwork는 VPN이라 따로 찾는다) */
+    @Suppress("DEPRECATION")
+    fun wifiAddress(ctx: Context): String? {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        return cm.allNetworks.firstNotNullOfOrNull { n ->
+            val c = cm.getNetworkCapabilities(n)
+            if (c == null || !c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) null
+            else cm.getLinkProperties(n)?.linkAddresses?.map { it.address }?.filterIsInstance<java.net.Inet4Address>()?.firstOrNull()?.hostAddress
+        }
+    }
+
+    fun place(ctx: Context, s7Hosts: Collection<String>): Place {
+        val online = ctx.getSystemService(ConnectivityManager::class.java).activeNetwork != null
+        return placeOf(wifiAddress(ctx), online, s7Hosts)
+    }
+
+    fun placeOf(wifiIp: String?, online: Boolean, s7Hosts: Collection<String>): Place = when {
+        wifiIp != null && s7Hosts.any { sameSubnet(wifiIp, it) } -> Place.HOME_WIFI
+        wifiIp != null -> Place.OTHER_WIFI
+        online -> Place.MOBILE
+        else -> Place.OFFLINE
+    }
+
+    private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
+    fun sameSubnet(a: String, b: String) = IPV4.matches(a) && IPV4.matches(b) && a.substringBeforeLast('.') == b.substringBeforeLast('.')
+}
+
+/** S7을 못 찾음. 어디에서 못 찾았는지에 따라 화면 문구가 달라진다 */
+class S7NotFound(val place: Net.Place, detail: String) : java.io.IOException("S7을 찾지 못함 [$place] $detail")
+
 /** S7 PhotoRelay 짝짓기 서버와 통신 (집 Wi-Fi 안쪽 HTTP) */
 class RelayClient(private val host: String, private val port: Int, private val token: String? = null, private val secret: String = "") {
     class RelayException(val code: Int, message: String) : Exception(message)
@@ -112,6 +150,9 @@ class RelayClient(private val host: String, private val port: Int, private val t
 
     /** 주소 확인용: 엉뚱한 기기가 포트만 열어 두고 답을 안 하면 금방 포기한다 */
     fun info(): JSONObject = call("GET", "/api/info", null, quick).first
+
+    /** S7이 있을 가능성이 큰 주소용: S7의 Wi-Fi가 절전 중이면 첫 연결만 몇 초 걸린다 (2026-12-25 실측 최대 2.5초, 이후 0.02초) */
+    fun infoPatient(): JSONObject = call("GET", "/api/info", null, patient).first
 
     data class Paired(val token: String, val name: String, val secret: String)
 
@@ -190,6 +231,7 @@ class RelayClient(private val host: String, private val port: Int, private val t
         // 첫 확인은 S7이 구글포토 DB를 복사하느라 수십 초 걸릴 수 있다 (S7이 다른 작업 중이면 더)
         private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(300, TimeUnit.SECONDS).build()
         private val quick = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+        private val patient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     }
 }
 
@@ -242,22 +284,24 @@ object Discovery {
     /**
      * mDNS가 막힌 공유기용 마지막 수단: 지금 Wi-Fi 대역(/24)의 모든 주소에 짝짓기 포트로 접속해 본다.
      * 열린 곳만 /api/info로 PhotoRelay인지 확인한다. 254개를 병렬로 확인해 몇 초면 끝난다.
+     * 절전 중인 S7은 첫 연결에 1초 넘게 걸리므로 넉넉히 기다리고, 없으면 한 번 더 본다.
      */
     fun scanSubnet(context: Context, port: Int): List<Found> {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val link = cm.getLinkProperties(cm.activeNetwork) ?: return emptyList()
-        val me = link.linkAddresses.map { it.address }.filterIsInstance<java.net.Inet4Address>().firstOrNull() ?: return emptyList()
-        val b = me.address
-        val prefix = "${b[0].toInt() and 0xff}.${b[1].toInt() and 0xff}.${b[2].toInt() and 0xff}."
+        val me = Net.wifiAddress(context) ?: return emptyList()
+        return scanOnce(me, port).ifEmpty { scanOnce(me, port) }
+    }
+
+    private fun scanOnce(me: String, port: Int): List<Found> {
+        val prefix = me.substringBeforeLast('.') + "."
         val pool = java.util.concurrent.Executors.newFixedThreadPool(64)
         try {
-            val open = (1..254).map { "$prefix$it" }.filter { it != me.hostAddress }.map { ip ->
+            val open = (1..254).map { "$prefix$it" }.filter { it != me }.map { ip ->
                 pool.submit<String?> {
-                    runCatching { java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(ip, port), 400) }; ip }.getOrNull()
+                    runCatching { java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(ip, port), 1500) }; ip }.getOrNull()
                 }
-            }.mapNotNull { runCatching { it.get(5, TimeUnit.SECONDS) }.getOrNull() }
+            }.mapNotNull { runCatching { it.get(10, TimeUnit.SECONDS) }.getOrNull() }
             return open.mapNotNull { ip ->
-                runCatching { RelayClient(ip, port).info() }.getOrNull()
+                runCatching { RelayClient(ip, port).infoPatient() }.getOrNull()
                     ?.takeIf { it.optString("app") == "PhotoRelay" }
                     ?.let { Found(it.optString("name"), ip, port) }
             }

@@ -89,6 +89,7 @@ class CompanionViewModel(app: Application) : AndroidViewModel(app) {
     var realDelete by mutableStateOf(p.realDelete); private set
     var autoEnabled by mutableStateOf(p.autoEnabled); private set
     var onlyRelayed by mutableStateOf(p.onlyRelayed); private set
+    var useMobile by mutableStateOf(p.useMobile); private set
     var verified by mutableStateOf(p.secret.isNotEmpty()); private set
 
     // 권한
@@ -200,6 +201,7 @@ class CompanionViewModel(app: Application) : AndroidViewModel(app) {
     fun changeOnlyRelayed(v: Boolean) { p.onlyRelayed = v; onlyRelayed = v }
     fun changeKeepDays(v: Int) { p.keepDays = v; keepDays = v }
     fun changeRealDelete(v: Boolean) { p.realDelete = v; realDelete = v }
+    fun changeUseMobile(v: Boolean) { p.useMobile = v; useMobile = v; CleanScheduler.apply(getApplication()) }
     fun changeAuto(v: Boolean) { p.autoEnabled = v; autoEnabled = v; CleanScheduler.apply(getApplication()) }
 
     fun unpair() {
@@ -331,8 +333,8 @@ private fun Screen(vm: CompanionViewModel = viewModel()) {
                         fontSize = 17.sp, fontWeight = FontWeight.Medium,
                     )
                     // 마지막 실행 한 줄 (집 밖에서 건너뛴 건 오류가 아니다)
-                    if (vm.lastRun > 0 && vm.lastKind == "away") {
-                        Text("마지막 시도 ${timeFmt.format(Date(vm.lastRun))} · 집 Wi-Fi가 아니어서 건너뜀", fontSize = 14.sp)
+                    if (vm.lastRun > 0 && (vm.lastKind == "away" || vm.lastKind == "noreply")) {
+                        Text("마지막 시도 ${timeFmt.format(Date(vm.lastRun))} · ${vm.lastResult}", fontSize = 14.sp)
                     }
                     if (vm.lastGoodMs > 0) {
                         Text("마지막 확인 ${timeFmt.format(Date(vm.lastGoodMs))} · ${vm.lastGood}", fontSize = 14.sp)
@@ -409,7 +411,12 @@ private fun Screen(vm: CompanionViewModel = viewModel()) {
                     "켜 두면 OneDrive를 거쳐 S7이 받은 사진만 지웁니다 (권장). 끄면 구글포토에 원본이 있는 사진은 모두 지웁니다",
                     vm.onlyRelayed, vm::changeOnlyRelayed,
                 )
-                SettingRow("자동 정리", "1시간마다, 충전 중이고 Wi-Fi일 때 (집이 아니면 건너뜀)", vm.autoEnabled, vm::changeAuto)
+                SettingRow("자동 정리", "1시간마다, 충전 중이고 " + (if (vm.useMobile) "인터넷에 연결되어 있을 때" else "Wi-Fi일 때 (어느 Wi-Fi든)"), vm.autoEnabled, vm::changeAuto)
+                if (vm.autoEnabled) SettingRow(
+                    "모바일 데이터에서도 정리",
+                    "S7에 백업 여부만 물어보므로 데이터는 거의 쓰지 않습니다. 집 밖에서는 이 폰에 Tailscale이 켜져 있어야 S7에 연결됩니다",
+                    vm.useMobile, vm::changeUseMobile,
+                )
                 Text("최근 사진은 폰에 남겨 두기", fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp))
                 Text(if (vm.keepDays == 0) "최근 사진도 바로 정리합니다" else "찍거나 받은 지 ${vm.keepDays}일이 안 된 사진은 지우지 않습니다", fontSize = 13.sp, color = cs.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

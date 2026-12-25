@@ -6,10 +6,13 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -55,6 +58,12 @@ class CompanionPrefs(context: Context) {
 
     /** 모바일 데이터에서도 자동 정리 (집 밖에서 S7에 닿으려면 Tailscale 같은 VPN이 켜져 있어야 한다) */
     var useMobile: Boolean get() = p.getBoolean("useMobile", false); set(v) = p.edit().putBoolean("useMobile", v).apply()
+
+    /** OneDrive 없이 S7로 직접 보내기 */
+    var directSend: Boolean get() = p.getBoolean("directSend", false); set(v) = p.edit().putBoolean("directSend", v).apply()
+    /** 시험으로 보낸 사진이 구글포토에 올라간 것을 확인했는지 (확인되면 전체 전송) */
+    var sendVerified: Boolean get() = p.getBoolean("sendVerified", false); set(v) = p.edit().putBoolean("sendVerified", v).apply()
+    var trialKeys: Set<String> get() = p.getStringSet("trialKeys", emptySet())!!.toSet(); set(v) = p.edit().putStringSet("trialKeys", v).apply()
 
     /** 정리할 앨범 (MediaStore RELATIVE_PATH, 예: "DCIM/Camera/"). 비어 있으면 아무것도 지우지 않는다. */
     var albums: Set<String> get() = p.getStringSet("albums", emptySet())!!.toSet(); set(v) = p.edit().putStringSet("albums", v).apply()
@@ -190,6 +199,44 @@ class RelayClient(private val host: String, private val port: Int, private val t
         return CheckResult(inCloud, relayed, heartbeat, relayedKnown)
     }
 
+    /** 사진을 보내기 전에 진짜 S7인지 확인하고(서명 + 매번 다른 nonce), 더 받을 수 있는 크기를 돌려받는다 */
+    fun uploadReady(): Long {
+        val nonce = java.util.UUID.randomUUID().toString()
+        val (o, sig) = withRetry { call("POST", "/api/upload/ready", JSONObject().put("nonce", nonce), patient) }
+        if (secret.isEmpty() || !Sig.matches(Sig.hmacHex(secret, sig.second), sig.first) || o.optString("nonce") != nonce) throw BadSignature()
+        return o.getLong("budget")
+    }
+
+    /** 원본 바이트를 그대로 보낸다. S7이 지문과 같은지 확인하고 저장한다. 반환: saved, have, full, busy */
+    fun upload(p: LocalPhoto, key: String, shouldStop: () -> Boolean, open: () -> InputStream): String {
+        val url = "$base/api/upload".toHttpUrl().newBuilder()
+            .addQueryParameter("key", key).addQueryParameter("name", p.name).addQueryParameter("mime", p.mime)
+            .addQueryParameter("taken", p.dateTakenMs.toString()).addQueryParameter("modified", (p.modified * 1000).toString()).build()
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = p.size
+            // 중간에 끊겨도 조용히 두 번 보내지 않는다 (다음 회차에 다시)
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) {
+                open().use { input ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) {
+                        if (shouldStop()) throw java.io.IOException("중단")
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        sink.write(buf, 0, n)
+                    }
+                }
+            }
+        }
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").post(body).build()
+        sendHttp.newCall(req).execute().use { r ->
+            val o = runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrElse { JSONObject() }
+            if (!r.isSuccessful) throw RelayException(r.code, o.optString("error").ifEmpty { "S7 응답 ${r.code}" })
+            return o.optString("status")
+        }
+    }
+
     fun report(text: String) = runCatching { call("POST", "/api/report", JSONObject().put("text", text)) }
 
     /** 서명 확인이 켜져 있는지 (예전 짝짓기에는 비밀값이 없다) */
@@ -230,6 +277,9 @@ class RelayClient(private val host: String, private val port: Int, private val t
         const val BATCH = 500
         // 첫 확인은 S7이 구글포토 DB를 복사하느라 수십 초 걸릴 수 있다 (S7이 다른 작업 중이면 더)
         private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(300, TimeUnit.SECONDS).build()
+        // 큰 영상도 보내는 시간 자체에는 제한을 두지 않고, 30초 동안 한 바이트도 못 보내면 끊긴 것으로 본다
+        private val sendHttp = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS).build()
         private val quick = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
         private val patient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     }

@@ -89,6 +89,7 @@ class CompanionViewModel(app: Application) : AndroidViewModel(app) {
     var realDelete by mutableStateOf(p.realDelete); private set
     var autoEnabled by mutableStateOf(p.autoEnabled); private set
     var onlyRelayed by mutableStateOf(p.onlyRelayed); private set
+    var directSend by mutableStateOf(p.directSend); private set
     var useMobile by mutableStateOf(p.useMobile); private set
     var verified by mutableStateOf(p.secret.isNotEmpty()); private set
 
@@ -201,6 +202,7 @@ class CompanionViewModel(app: Application) : AndroidViewModel(app) {
     fun changeOnlyRelayed(v: Boolean) { p.onlyRelayed = v; onlyRelayed = v }
     fun changeKeepDays(v: Int) { p.keepDays = v; keepDays = v }
     fun changeRealDelete(v: Boolean) { p.realDelete = v; realDelete = v }
+    fun changeDirectSend(v: Boolean) { p.directSend = v; directSend = v }
     fun changeUseMobile(v: Boolean) { p.useMobile = v; useMobile = v; CleanScheduler.apply(getApplication()) }
     fun changeAuto(v: Boolean) { p.autoEnabled = v; autoEnabled = v; CleanScheduler.apply(getApplication()) }
 
@@ -379,7 +381,7 @@ private fun Screen(vm: CompanionViewModel = viewModel()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("정리할 앨범", style = MaterialTheme.typography.titleMedium)
                 if (vm.selectedAlbums.isEmpty()) {
-                    Text("아직 고른 앨범이 없습니다. 고르기 전에는 아무것도 지우지 않습니다. OneDrive로 올리는 앨범을 고르세요.", fontSize = 14.sp, color = cs.error)
+                    Text("아직 고른 앨범이 없습니다. 고르기 전에는 아무것도 지우지 않습니다. 백업하고 정리할 앨범을 고르세요.", fontSize = 14.sp, color = cs.error)
                 } else {
                     Text(vm.selectedAlbums.sorted().joinToString(" · ") { Cleaner.albumLabel(it) }, fontSize = 14.sp)
                 }
@@ -407,14 +409,20 @@ private fun Screen(vm: CompanionViewModel = viewModel()) {
                     }
                 }
                 SettingRow(
-                    "OneDrive로 보낸 사진만 정리",
-                    "켜 두면 OneDrive를 거쳐 S7이 받은 사진만 지웁니다 (권장). 끄면 구글포토에 원본이 있는 사진은 모두 지웁니다",
+                    "S7로 직접 보내기",
+                    if (vm.directSend) "고른 앨범에서 아직 백업되지 않은 사진을 Wi-Fi에서 S7로 바로 보냅니다. OneDrive는 필요 없습니다"
+                    else "OneDrive를 거치지 않고 사진을 S7로 바로 보내 백업합니다. 처음에는 ${Sender.TRIAL_COUNT}장만 보내 확인합니다",
+                    vm.directSend, vm::changeDirectSend,
+                )
+                SettingRow(
+                    "S7이 받은 사진만 정리",
+                    "켜 두면 S7이 직접 또는 OneDrive로 받은 사진만 지웁니다 (권장). 끄면 구글포토에 원본이 있는 사진은 모두 지웁니다",
                     vm.onlyRelayed, vm::changeOnlyRelayed,
                 )
                 SettingRow("자동 정리", "1시간마다, 충전 중이고 " + (if (vm.useMobile) "인터넷에 연결되어 있을 때" else "Wi-Fi일 때 (어느 Wi-Fi든)"), vm.autoEnabled, vm::changeAuto)
                 if (vm.autoEnabled) SettingRow(
                     "모바일 데이터에서도 정리",
-                    "S7에 백업 여부만 물어보므로 데이터는 거의 쓰지 않습니다. 집 밖에서는 이 폰에 Tailscale이 켜져 있어야 S7에 연결됩니다",
+                    "S7에 백업 여부만 물어보므로 데이터는 거의 쓰지 않습니다 (사진 보내기는 Wi-Fi에서만). 집 밖에서는 이 폰에 Tailscale이 켜져 있어야 S7에 연결됩니다",
                     vm.useMobile, vm::changeUseMobile,
                 )
                 Text("최근 사진은 폰에 남겨 두기", fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp))

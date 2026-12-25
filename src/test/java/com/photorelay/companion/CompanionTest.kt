@@ -71,6 +71,28 @@ class CompanionTest {
     }
 
     @Test
+    fun onlySendsWhatNeitherGooglePhotosNorS7Has() {
+        val keys = mapOf("a" to "K1", "b" to "K2", "c" to "K3")
+        assertEquals(listOf("c" to "K3"), Sender.waiting(keys, inCloud = setOf("K1"), relayed = setOf("K2")))
+    }
+
+    @Test
+    fun trialFirstThenEverything() {
+        assertEquals(5, Sender.trialLimit(verified = false, trialSent = 0))
+        assertEquals(2, Sender.trialLimit(verified = false, trialSent = 3))
+        assertEquals(0, Sender.trialLimit(verified = false, trialSent = 5))
+        assertEquals(Int.MAX_VALUE, Sender.trialLimit(verified = true, trialSent = 5))
+    }
+
+    @Test
+    fun sendText() {
+        val t = CleanResult(preview = false, notYetBackedUp = 9, onS7 = 5, send = SendResult(sent = 5, sentBytes = 40L * 1048576, left = 1600, why = SendResult.Why.TRIAL)).text()
+        assertTrue(t, t.contains("S7로 5장 보냄 (40MB)") && t.contains("나머지 1600장") && !t.contains("구글포토에 아직 없는"))
+        // S7이 실패로 오해하지 않도록 보고 문구에 " 오류: "가 들어가면 안 된다
+        SendResult.Why.entries.forEach { w -> assertFalse(SendResult(1, 1, 1, 1, w).lines().joinToString().contains(" 오류: ")) }
+    }
+
+    @Test
     fun placeIsJudgedByS7Subnet() {
         val s7 = setOf("10.0.1.91", "10.0.2.25")
         assertEquals(Net.Place.HOME_WIFI, Net.placeOf("10.0.1.40", true, s7))

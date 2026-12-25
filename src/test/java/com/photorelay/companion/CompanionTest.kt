@@ -59,6 +59,16 @@ class CompanionTest {
     }
 
     @Test
+    fun latestJsonGivesTheDownloadUrl() {
+        val r = Updater.parseLatest("""{"versionCode":13,"versionName":"0.8.1"}""")!!
+        assertEquals(13, r.versionCode)
+        assertEquals("https://github.com/tjddyd0130/photorelay-companion/releases/download/v0.8.1/photorelay-companion-vc13.apk", r.url)
+        assertEquals(null, Updater.parseLatest("<html>Not Found</html>"))
+        assertEquals(null, Updater.parseLatest("""{"versionCode":13,"versionName":"../x"}"""))
+        assertTrue(Updater.failureText(Updater.RateLimited()).contains("한도"))
+    }
+
+    @Test
     fun keepDaysUsesLaterOfTakenAndAdded() {
         val day = 86_400_000L
         val now = 100 * day

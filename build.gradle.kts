@@ -12,8 +12,8 @@ android {
         applicationId = "com.photorelay.companion"
         minSdk = 31 // 메인폰 Galaxy S25 (Android 15+)
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.8.0"
+        versionCode = 13
+        versionName = "0.8.1"
     }
 
     buildTypes {

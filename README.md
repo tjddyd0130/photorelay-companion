@@ -10,6 +10,7 @@
 ## 자동 업데이트
 
 앱이 하루 한 번 이 저장소의 [최신 릴리스](../../releases/latest)를 확인합니다.
+릴리스에는 `latest.json`(`{"versionCode":13,"versionName":"0.8.1"}`)도 함께 올립니다 (API 조회 한도를 피하기 위해).
 릴리스에 `photorelay-companion-vc<versionCode>.apk`가 있고 versionCode가 설치된 것보다 크면 받아서 설치합니다.
 Android는 같은 서명 키로 만든 APK만 업데이트로 받아들입니다.
 

@@ -27,6 +27,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * GitHub Releases를 업데이트 서버로 쓴다.
+ * 버전은 릴리스에 함께 올린 `latest.json`({"versionCode":12,"versionName":"0.8.0"})으로 확인한다. 일반 파일 다운로드라
+ * GitHub API의 "회선당 1시간 60회" 제한을 받지 않는다 (2026-12-26: 집 회선이 한도를 다 써서 두 폰의 업데이트 확인이 실패했다).
+ * `latest.json`이 없는 릴리스는 예전처럼 API로 확인한다.
  * 릴리스의 APK 이름은 `photorelay-companion-vc<versionCode>.apk` — 이름의 versionCode가 지금보다 크면 받아서 설치한다.
  * 같은 서명 키로 만든 APK만 Android가 설치를 허락하므로, 다른 사람이 만든 APK로 바뀔 수는 없다.
  */
@@ -38,12 +41,31 @@ object Updater {
 
     data class Release(val versionName: String, val versionCode: Int, val url: String, val notes: String)
 
+    class RateLimited : java.io.IOException("GitHub 조회 한도 초과")
+
     /** 최신 릴리스 (없거나 APK가 없으면 null) */
-    fun latest(): Release? {
+    fun latest(): Release? = latestFromFile() ?: latestFromApi()
+
+    private fun latestFromFile(): Release? {
+        val req = Request.Builder().url("https://github.com/$REPO/releases/latest/download/latest.json").build()
+        return http.newCall(req).execute().use { r -> if (r.isSuccessful) parseLatest(r.body!!.string()) else null }
+    }
+
+    /** 형식이 이상하면 null (API로 다시 확인) */
+    fun parseLatest(json: String): Release? = runCatching {
+        val o = JSONObject(json)
+        val code = o.getInt("versionCode")
+        val name = o.getString("versionName")
+        require(code > 0 && Regex("""\d+(\.\d+)*""").matches(name))
+        Release(name, code, "https://github.com/$REPO/releases/download/v$name/photorelay-companion-vc$code.apk", "")
+    }.getOrNull()
+
+    private fun latestFromApi(): Release? {
         val req = Request.Builder().url("https://api.github.com/repos/$REPO/releases/latest")
             .header("Accept", "application/vnd.github+json").build()
         http.newCall(req).execute().use { r ->
             if (r.code == 404) return null
+            if (r.code == 429 || (r.code == 403 && r.header("X-RateLimit-Remaining") == "0")) throw RateLimited()
             if (!r.isSuccessful) throw java.io.IOException("GitHub 응답 ${r.code}")
             val o = JSONObject(r.body!!.string())
             val assets = o.getJSONArray("assets")
@@ -104,13 +126,21 @@ object Updater {
     fun checkAndInstall(ctx: Context): String {
         if (CleanState.status.value.running) return "정리 중이라 다음에 확인합니다"
         val p = CompanionPrefs(ctx)
-        p.updateCheckedMs = System.currentTimeMillis()
         val r = latest()
+        p.updateCheckedMs = System.currentTimeMillis()
         if (r == null || !isNewer(r)) { p.updatePending = ""; return "최신 버전입니다" }
         p.updatePending = r.versionName
         if (!ctx.packageManager.canRequestPackageInstalls()) return "새 버전 ${r.versionName}이 있습니다. 설치하려면 '앱 설치 허용'을 켜 주세요"
         downloadAndInstall(ctx, r)
         return "새 버전 ${r.versionName}을 설치하는 중…"
+    }
+
+    /** 실패 이유를 화면 문구로. 원인을 알 수 있게 짧은 단서를 남긴다 */
+    fun failureText(e: Throwable): String = when (e) {
+        is RateLimited -> "GitHub 조회 한도를 넘었습니다. 1시간 안에 풀리니 그 뒤에 다시 눌러 주세요"
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException ->
+            "인터넷 연결을 확인한 뒤 다시 눌러 주세요"
+        else -> "업데이트하지 못했습니다. 잠시 뒤 다시 눌러 주세요 (${e.javaClass.simpleName}: ${e.message?.take(80) ?: ""})"
     }
 
     fun schedule(ctx: Context) {
@@ -124,7 +154,7 @@ object Updater {
 /** 하루 한 번 GitHub에서 새 버전 확인 */
 class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val text = runCatching { Updater.checkAndInstall(applicationContext) }.getOrElse { "업데이트를 확인하지 못했습니다. 내일 다시 확인합니다" }
+        val text = runCatching { Updater.checkAndInstall(applicationContext) }.getOrElse { Updater.failureText(it) }
         CompanionPrefs(applicationContext).updateStatus = text
         Result.success()
     }

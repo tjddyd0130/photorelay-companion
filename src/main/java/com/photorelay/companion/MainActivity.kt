@@ -145,7 +145,7 @@ class CompanionViewModel(app: Application) : AndroidViewModel(app) {
     fun checkUpdate() {
         checkingUpdate = true
         viewModelScope.launch(Dispatchers.IO) {
-            val text = runCatching { Updater.checkAndInstall(getApplication()) }.getOrElse { "업데이트를 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요" }
+            val text = runCatching { Updater.checkAndInstall(getApplication()) }.getOrElse { Updater.failureText(it) }
             p.updateStatus = text
             checkingUpdate = false
             refresh()
